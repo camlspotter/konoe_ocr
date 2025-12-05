@@ -5,6 +5,7 @@ import cv2
 import math
 from sklearn.cluster import KMeans
 import os
+from pydantic import TypeAdapter
 
 from ocr_onnxocr import OCR
 from layout_paddle import LayoutDetector, show_new_labels
@@ -189,34 +190,66 @@ class Scanner:
             layouts.append(self.scan_image(img, file= file, page= page))
         return layouts
 
-def test_image(file):
-    i = cv2.imread(file)
-    scanner = Scanner(use_gpu= False)
-    layout : Layout = scanner.scan_image(i, file=file, page=0)
-    print(layout.markdown())
-    image = Image.open(file)
-    draw = ImageDraw.Draw(image)
-    layout.draw(draw)
-    image.save('_page.png')
+def output_markdown(pages : list[Layout], outfile : str):
+    with open(outfile, 'w') as oc:
+        for page in pages:
+            oc.write(page.markdown())
+            oc.write('\n')
 
-def test_pdf(file, from_ : int|None, to : int|None):
-    scanner = Scanner(use_gpu= False, debug_dir= "_debug")
+def output_json(pages : list[Layout], outfile : str):
+    with open(outfile, 'w') as oc:
+        oc.write(TypeAdapter(list[Layout]).dump_json(pages).decode())
+
+def output(pages : list[Layout], outfile : str|None):
+    if outfile:
+        _, ext = os.path.splitext(outfile)
+        match ext:
+            case ".md":
+                output_markdown(pages, outfile)
+            case ".json":
+                output_json(pages, outfile)
+            case _:
+                print(f'Warning: unknown output file type: {outfile}  Assuming Markdown')
+                output_markdown(pages, outfile)
+    else:
+        for page in pages:
+            print(page.markdown())
+            print()
+
+def scan_image(file):
+    file = ns.file
+    outfile = ns.o
+    i = cv2.imread(file)
+    scanner = Scanner(use_gpu= False, debug_dir= ns.debug_dir)
+    page : Layout = scanner.scan_image(i, file=file, page=0)
+    output([page], outfile)
+    
+def scan_pdf(ns):
+    file = ns.file
+    outfile = ns.o
+    from_ = ns.f
+    to = ns.t
+    scanner = Scanner(use_gpu= False, debug_dir= ns.debug_dir)
     pages = scanner.scan_pdf(file, from_=from_, to=to)
-    for page in pages:
-        print(page.markdown())
-        print()
+    output(pages, outfile)
+
+def scan(ns):
+    if ns.file is None:
+        print('No file specified.')
+    else:
+        if ns.file.endswith('.pdf'):
+            scan_pdf(ns)
+        else:
+            scan_image(ns)
+    show_new_labels()
 
 if __name__ == "__main__":
     from argparse import ArgumentParser
     parser = ArgumentParser()
-    parser.add_argument('file', nargs='*')
+    parser.add_argument('file')
+    parser.add_argument('-o', type=str)
     parser.add_argument('-f', type=int)
     parser.add_argument('-t', type=int)
+    parser.add_argument('--debug-dir', type=str)
     ns = parser.parse_args()
-
-    for f in ns.file:
-        if f.endswith('.pdf'):
-            test_pdf(f, ns.f, ns.t)
-        else:
-            test_image(f)
-    show_new_labels()
+    scan(ns)
