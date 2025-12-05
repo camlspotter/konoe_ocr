@@ -1,7 +1,8 @@
 import numpy as np
 from typing import Literal
 from pydantic import BaseModel
-from PIL import ImageDraw
+from PIL import ImageDraw, ImageFont
+from scipy.cluster.hierarchy import fclusterdata
 
 BBox = tuple[int,int,int,int]
 
@@ -12,9 +13,9 @@ class BBoxed(BaseModel):
         bbox = self.bbox
         return f"{bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}"
     
-    def draw(self, draw : ImageDraw.ImageDraw, color : str) -> None:
+    def draw(self, draw : ImageDraw.ImageDraw, color : str, width=3) -> None:
         bbox = self.bbox
-        draw.rectangle([bbox[0], bbox[1], bbox[2], bbox[3]], outline=color, width=3)
+        draw.rectangle([bbox[0], bbox[1], bbox[2], bbox[3]], outline=color, width=width)
 
     def shift_bbox(self, x, y):
         self.bbox = (self.bbox[0] + x, self.bbox[1] + y, self.bbox[2] + x, self.bbox[3] + y)
@@ -51,6 +52,9 @@ class Span(BBoxed):
         v = self.bbox[3] - self.bbox[1]
         return h >= v
 
+    def draw(self, draw, color, width=1):
+        super().draw(draw, color, width=width)
+
 KIND = Literal [
     "text",
     "table",
@@ -84,12 +88,25 @@ class Box(BBoxed):
     spans : list[Span]|None = None
     fontsize : int|None = None
 
-    def draw(self, draw : ImageDraw.ImageDraw, color : str) -> None:
+    def draw(self, draw : ImageDraw.ImageDraw, color : str, width= 3, label=None) -> None:
         super().draw(draw, color)
+
         if self.spans:
             for span in self.spans:
                 span.draw(draw, color)
         
+        def draw_label(text):
+            size = 20
+            font = ImageFont.load_default(size=size)
+            xwrap = 2
+            bbox = draw.textbbox((self.bbox[0] + xwrap, self.bbox[1]-size), text, font=font)
+            box = (self.bbox[0], self.bbox[1]-size, bbox[2] + xwrap, bbox[3])
+            draw.rectangle(box, fill=color)
+            draw.text((self.bbox[0], self.bbox[1]-size), text, fill='white', font=font)
+
+        label = self.label if label is None else label
+        draw_label(label)
+
     def markdown(self) -> str|None:
         # Boxes can be empty
         if self.spans is None or len(self.spans) == 0:
@@ -136,11 +153,19 @@ class Layout(BaseModel):
     base_fontsize : int|None = None
 
     def draw(self, draw : ImageDraw.ImageDraw) -> None:
+        for i in range(0, len(self.boxes) - 1):
+            bbox1 = self.boxes[i].bbox
+            x1 = (bbox1[0] + bbox1[2]) / 2
+            y1 = (bbox1[1] + bbox1[3]) / 2
+            bbox2 = self.boxes[i+1].bbox
+            x2 = (bbox2[0] + bbox2[2]) / 2
+            y2 = (bbox2[1] + bbox2[3]) / 2
+            draw.line([x1, y1, x2, y2], fill='red', width=5)
         for box in self.boxes:
-            color = 'red'
+            color = 'brown'
             match guess_kind(box.label):
                 case 'text':
-                    color = 'red'
+                    color = 'brown'
                 case 'table':
                     color = 'blue'
                 case 'image':
@@ -152,14 +177,6 @@ class Layout(BaseModel):
                 case _:
                     color = 'magenta'
             box.draw(draw, color)
-        for i in range(0, len(self.boxes) - 1):
-            bbox1 = self.boxes[i].bbox
-            x1 = (bbox1[0] + bbox1[2]) / 2
-            y1 = (bbox1[1] + bbox1[3]) / 2
-            bbox2 = self.boxes[i+1].bbox
-            x2 = (bbox2[0] + bbox2[2]) / 2
-            y2 = (bbox2[1] + bbox2[3]) / 2
-            draw.line([x1, y1, x2, y2], fill='red', width=5)
 
     def set_base_fontsize(self) -> int|None:
         hist : dict[int,int] = {}
@@ -198,6 +215,17 @@ class Cell(BBoxed):
     def makrdown(self) -> str:
         assert False, "Cell must be placed to get its markdown"
 
+    def draw(self, draw : ImageDraw.ImageDraw, color : str, width=1) -> None:
+        bbox = self.bbox
+        wrap = 5
+        xwrap = min((bbox[2] - bbox[0]) / 4, wrap)
+        ywrap = min((bbox[3] - bbox[1]) / 4, wrap)
+        draw.rectangle(
+            [bbox[0] + xwrap, bbox[1] + ywrap, bbox[2] - xwrap, bbox[3] - ywrap],
+            outline=color, 
+            width=width
+        )
+
 # Cell in a table, with its location and size
 class PlacedCell(Cell):
     col : int
@@ -219,11 +247,12 @@ class PlacedCell(Cell):
     def makrdown(self) -> str:
         return self.render_html()
 
-    def draw(self, draw : ImageDraw.ImageDraw, color : str) -> None:
+    def draw(self, draw : ImageDraw.ImageDraw, color : str, width= 1) -> None:
         if self.score == 0.0:
-            super().draw(draw, 'darkgreen')
+            # void cell
+            super().draw(draw, 'red', width= 3)
         else:
-            super().draw(draw, color)
+            super().draw(draw, color, width= width)
 
 class Header(Box):
     header_level : int|None
@@ -254,23 +283,26 @@ class Table(Box):
     ncols : int
     nrows : int
     cells : list[PlacedCell]
-    failed_spans : list[Span]
-    broken : bool
+    out_spans : list[Span]
+    broken : str|None
 
-    def draw(self, draw : ImageDraw.ImageDraw, color : str) -> None:
+    def draw(self, draw : ImageDraw.ImageDraw, color : str, width=3, label=None) -> None:
         if self.cells:
             for cell in self.cells:
-                color2 = color
-                if cell.colspan > 1 or cell.rowspan > 1:
-                    color2 = 'blue'
-                cell.draw(draw, color2)
-            for cell in self.cells:
-                if cell.spans:
-                    for span in cell.spans:
-                        span.draw(draw, color)
+                cell.draw(draw, 'green')
+
+        if self.out_spans:
+            for span in self.out_spans:
+                span.draw(draw, color='red', width=5)
+
+        label = None
         if self.broken:
             draw.line([self.bbox[0], self.bbox[1], self.bbox[2], self.bbox[3]], fill= color, width=5)
             draw.line([self.bbox[0], self.bbox[3], self.bbox[2], self.bbox[1]], fill= color, width=5)
+            label = 'table broken: ' + self.broken
+        else:
+            label = f'table ncols:{self.ncols} nrows:{self.nrows}'
+        super().draw(draw, color=color, label=label)
 
     def render_html(self):
         buf = []
@@ -286,67 +318,62 @@ class Table(Box):
                 buf.append("    " + cell.render_html())
             buf.append("  </tr>")
         else:
-            # cell placement failed
+            # cell/span placement failed
             buf.append(f'''  <extracted_text>''')
             if self.spans:
                 for span in self.spans:
                     buf.append(f'''    {span.text}''')
             buf.append(f'''  </extracted_text>''')
+        # out of cell spans are rendered as tfoot
+        if self.out_spans:
+            buf.append("  <tfoot>")
+            for span in self.out_spans:
+                buf.append("    " + span.text)
+            buf.append("  </tfoot>")
         buf.append(f"</table>")
         return '\n'.join(buf)
     
     def markdown(self):
         return self.render_html()
-    
+
+def group_hierarchical(
+    points: list[float],
+    max_distance: float,
+) -> list[list[int]]:
+    coords = np.array(points).reshape(-1, 1)
+    labels = fclusterdata(
+        coords,
+        t=max_distance,
+        criterion='distance',
+        method='complete'
+    )
+    groups : dict[int, list[int]] = {}
+    for j, label in enumerate(labels):
+        js = groups.get(label, [])
+        js.append(j)
+        groups[label] = js
+    return list(groups.values())
+
 def compile_cells(box : Box, cells : list[Cell]) -> Table:
     print(f'Got {len(cells)} cells')
-    minsize = 100
-    for cell in cells:
-        minsize = min(minsize, cell.bbox[2] - cell.bbox[0])
-    xthreshold = minsize / 5
 
-    minsize = 100
-    for cell in cells:
-        minsize = min(minsize, cell.bbox[3] - cell.bbox[1])
-    ythreshold = minsize / 5
+    max_distance = 25
 
-    xcluster = []
-    for cell in cells:
-        # We assume yclusters never overwrap
-        matched = None
-        for cs in xcluster:
-            if any([abs(c.bbox[0]-cell.bbox[0]) < xthreshold for c in cs]):
-                matched = cs
-                break
-        if matched:
-            matched.append(cell)
-        else:
-            xcluster.append([cell])
-    
-    ycluster = []
-    for cell in cells:
-        # We assume yclusters never overwrap
-        matched = None
-        for cs in ycluster:
-            if any([abs(c.bbox[1]-cell.bbox[1]) < ythreshold for c in cs]):
-                matched = cs
-                break
-        if matched:
-            matched.append(cell)
-        else:
-            ycluster.append([cell])
-
-    # sort clusters
+    groups = group_hierarchical([cell.bbox[0] for cell in cells], max_distance)
+    xcluster = [ [ cells[j] for j in js ] for js in groups ]
     for cs in xcluster:
         cs.sort(key= lambda c:c.bbox[1])
     xcluster.sort(key= lambda cs:cs[0].bbox[0])
+
+    groups = group_hierarchical([cell.bbox[1] for cell in cells], max_distance)
+    ycluster = [ [ cells[j] for j in js ] for js in groups ]
     for cs in ycluster:
         cs.sort(key= lambda c:c.bbox[0])
     ycluster.sort(key= lambda cs:cs[0].bbox[1])
 
     def find_xcluster(x, default):
         for (i, cs) in enumerate(xcluster):
-            if any([abs(x - c.bbox[0]) < xthreshold for c in cs]):
+            if any([abs(x - c.bbox[0]) <= max_distance for c in cs]):
                 return i
         if xcluster[-1][0].bbox[0] <  x:
             return len(xcluster)
@@ -355,7 +382,7 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
     
     def find_ycluster(y, default):
         for (i, cs) in enumerate(ycluster):
-            if any([abs(y - c.bbox[1]) < ythreshold for c in cs]):
+            if any([abs(y - c.bbox[1]) < max_distance for c in cs]):
                 return i
         if ycluster[-1][0].bbox[1] < y:
             return len(ycluster)
@@ -367,7 +394,7 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
         for cell in cells:
             col = find_xcluster(cell.bbox[0], None)
             if col is None:
-                assert False
+                assert False, f'XXX {cell.bbox[0]}, {xcluster}'
             col2 = find_xcluster(cell.bbox[2], col + 1)
             row = find_ycluster(cell.bbox[1], None)
             if row is None:
@@ -409,8 +436,8 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
 
     print(f'Got {len(uniquecells)} unique cells')
 
-    xmax = max([cell.bbox[2] for cell in cells])
-    ymax = max([cell.bbox[3] for cell in cells])
+    xmax = max([cell.bbox[2] for cell in placedcells])
+    ymax = max([cell.bbox[3] for cell in placedcells])
 
     nvoids = 0
     # Add cells for the voids
@@ -422,8 +449,14 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
                 x1 = xcluster[c][0].bbox[0]
                 y1 = ycluster[r][0].bbox[1]
                 # Make sure x1 <= x2, and y1 <= y2
-                x2 = max(x1, xmax if c == ncols - 1 else xcluster[c+1][0].bbox[0])
-                y2 = max(y1, ymax if r == nrows - 1 else ycluster[r+1][0].bbox[1])
+                x2 = xmax if c == ncols - 1 else xcluster[c+1][0].bbox[0]
+                y2 = ymax if r == nrows - 1 else ycluster[r+1][0].bbox[1]
+
+                if x1 >= x2:
+                    print('WARNING x', x1, x2, xmax, [cs[0].bbox[0] for cs in xcluster])
+                if y1 >= y2:
+                    print('WARNING y', y1, y2, ymax, [cs[0].bbox[1] for cs in ycluster])
+
                 uniquecells.append(
                     PlacedCell(
                         bbox = (x1,y1,x2,y2),
@@ -444,14 +477,28 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
         ncols= len(xcluster),
         nrows= len(ycluster),
         cells= uniquecells,
-        failed_spans= [],
-        broken = True,
+        out_spans= [],
+        broken = 'unknown reason',
     )
 
     # if 20% of cells are voids, we consider the placement failed
-    if nvoids / nrows * ncols > 0.2:
+    if nvoids / (nrows * ncols) > 0.8:
         print('Table cell placement failed: too many voids')
+        table.broken = 'too many voids'
         return table
+
+    # tweak cell's bboxes
+    print('Tweaking cell bboxes')
+    xbounds = []
+    for cs in xcluster:
+        xbounds.append(sum([c.bbox[0] for c in cs]) / len(cs))
+    xbounds.append(xmax)
+    ybounds = []
+    for cs in ycluster:
+        ybounds.append(sum([c.bbox[1] for c in cs]) / len(cs))
+    ybounds.append(ymax)
+    for c in table.cells:
+        c.bbox = (xbounds[c.col], ybounds[c.row], xbounds[c.col + c.colspan], ybounds[c.row + c.rowspan])
 
     # for tables, assign its spans to cells
     print('Placing spans on table cells')
@@ -468,14 +515,14 @@ def compile_cells(box : Box, cells : list[Cell]) -> Table:
                         c = cell
                         c_inter_area = inter_area
             if c is None:
-                print(f'span {span.text} is not in any table cell...')
-                table.failed_spans.append(span)
+                print(f'span {span.text} is out of table cells...')
+                table.out_spans.append(span)
             else:
                 if c.spans is None:
                     c.spans = []
                 c.spans.append(span)
 
-    if not table.failed_spans:
-        # Consider success!
-        table.broken = False
+    # Consider success!
+    table.broken = None
+
     return table

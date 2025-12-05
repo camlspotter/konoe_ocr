@@ -14,9 +14,9 @@ known_labels = [
     "image",
     "table",
     "chart",
-    "doc_title",
-    "paragraph_title",
-    "figure_title",
+    "doc_title", # <h1>
+    "paragraph_title", # headers <h2>, <h3>, <h4>
+    "figure_title", # figure caption
     "header",
     "header_image",
     "footer",

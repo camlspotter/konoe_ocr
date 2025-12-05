@@ -9,7 +9,7 @@ import os
 from ocr_onnxocr import OCR
 from layout_paddle import LayoutDetector, show_new_labels
 from table_paddle import TableRecognizer
-from data import bbox_intersect, bbox_area, Box, Table, Layout, Header, guess_kind, Figure
+from data import bbox_intersect, bbox_area, Box, Layout, Header, guess_kind, Figure
 
 def group_headers(layout : Layout):
     headers = []
@@ -70,6 +70,7 @@ class Scanner:
 
         if self.debug_dir:
             pimg = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+            pimg = pimg.convert('L').convert('RGB')
             draw = ImageDraw.Draw(pimg)
             layout.draw(draw)
             pimg.save(self.debug_dir + f"/{os.path.basename(file)}_{page:04d}_layout.png")
@@ -79,6 +80,7 @@ class Scanner:
 
         if self.debug_dir:
             pimg = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+            pimg = pimg.convert('L').convert('RGB')
             draw = ImageDraw.Draw(pimg)
             for span in spans:
                 span.draw(draw, color='red')
@@ -86,15 +88,19 @@ class Scanner:
 
         # assign spans
         print('Assigning spans')
-        for span in spans:
+        noboxes : list[tuple[int,Box]] = []
+        box_span_id_dict : dict[int,int] = {} # the least span id in the box
+        for span_id, span in enumerate(spans):
             b = None
-            for box in layout.boxes:
+            box_id = None
+            current_inter = None
+            for i, box in enumerate(layout.boxes):
                 if inter := bbox_intersect(span.bbox, box.bbox):
-                    # Sometimes spans are slightly bigger than its region.
-                    if bbox_area(inter) > bbox_area(span.bbox) * 0.6:
-                        # If multiple regions contain the span, the smaller region wins
-                        if b is None or bbox_area(b.bbox) > bbox_area(box.bbox):
-                            b = box
+                    # The box with a bigger intersection wins
+                    if b is None or (current_inter is not None and bbox_area(inter) > bbox_area(current_inter)):
+                        b = box
+                        box_id = i
+                        current_inter = inter
             # For a span without a Box, add a dummy Box
             if b is None:
                 print(f'span {span.text} is not in any box...')
@@ -106,14 +112,34 @@ class Scanner:
                     page= page,
                     id= len(layout.boxes),
                 )
-                layout.boxes.append(b)
+                noboxes.append((span_id,b))
             else:
                 if b.spans is None:
                     b.spans = []
                 b.spans.append(span)
+                assert box_id is not None
+                if x := box_span_id_dict.get(box_id):
+                    box_span_id_dict[box_id] = min(x, span_id)
+                else:
+                    box_span_id_dict[box_id] = span_id
+        # Insert noboxes using the span order by ocr
+        boxes : list[Box] = []
+        for box_id, box in enumerate(layout.boxes):
+            noboxes2 = []
+            for nobox_pos, (span_id, nobox) in enumerate(noboxes):
+                if span_id < box_id:
+                    boxes.append(nobox)
+                else:
+                    noboxes2 = noboxes[nobox_pos:]
+                    break
+            noboxes = noboxes2
+            boxes.append(box)
+        boxes.extend([nobox for _, nobox in noboxes])
+        layout.boxes = boxes
 
         if self.debug_dir:
             pimg = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+            pimg = pimg.convert('L').convert('RGB')
             draw = ImageDraw.Draw(pimg)
             layout.draw(draw)
             pimg.save(self.debug_dir + f"/{os.path.basename(file)}_{page:04d}_layout_and_ocr.png")
@@ -134,24 +160,27 @@ class Scanner:
                 table = self.table_recognizer.recognize_table(box, img)
                 layout.boxes[i] = table
 
-        if self.debug_dir:
-            pimg = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-            draw = ImageDraw.Draw(pimg)
-            layout.draw(draw)
-            pimg.save(self.debug_dir + f"/{os.path.basename(file)}_{page:04d}_table.png")
-
         print('Handling images')
         for i, box in enumerate(layout.boxes):
             if guess_kind(box.label) == 'image':
                 layout.boxes[i] = Figure(**box.model_dump())
 
+        if self.debug_dir:
+            pimg = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+            pimg = pimg.convert('L').convert('RGB')
+            draw = ImageDraw.Draw(pimg)
+            layout.draw(draw)
+            pimg.save(self.debug_dir + f"/{os.path.basename(file)}_{page:04d}_table.png")
+
         print("Page scanned")
         return layout
 
-    def scan_pdf(self, file : str, dpi=150):
+    def scan_pdf(self, file : str, dpi=150, from_:int|None=None, to:int|None=None):
         doc = fitz.open(file)
         layouts = []
-        for page_ in range(len(doc)):
+        from_ = from_ if from_ else 1
+        to_ = to if to else len(doc)
+        for page_ in range(from_-1, to_-1+1):
             page = page_ + 1
             print(f'{file} page {page} -------------------')
             pix = doc[page_].get_pixmap(dpi=dpi)
@@ -170,9 +199,9 @@ def test_image(file):
     layout.draw(draw)
     image.save('_page.png')
 
-def test_pdf(file):
+def test_pdf(file, from_ : int|None, to : int|None):
     scanner = Scanner(use_gpu= False, debug_dir= "_debug")
-    pages = scanner.scan_pdf(file)
+    pages = scanner.scan_pdf(file, from_=from_, to=to)
     for page in pages:
         print(page.markdown())
         print()
@@ -181,10 +210,13 @@ if __name__ == "__main__":
     from argparse import ArgumentParser
     parser = ArgumentParser()
     parser.add_argument('file', nargs='*')
+    parser.add_argument('-f', type=int)
+    parser.add_argument('-t', type=int)
     ns = parser.parse_args()
+
     for f in ns.file:
         if f.endswith('.pdf'):
-            test_pdf(f)
+            test_pdf(f, ns.f, ns.t)
         else:
             test_image(f)
     show_new_labels()
