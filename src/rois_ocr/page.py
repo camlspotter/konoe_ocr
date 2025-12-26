@@ -216,7 +216,7 @@ def output(pages : list[Layout], outfile : str|None):
             print(page.markdown())
             print()
 
-def scan_image(file):
+def scan_image(ns):
     file = ns.file
     outfile = ns.o
     i = cv2.imread(file)
