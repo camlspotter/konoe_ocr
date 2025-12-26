@@ -3,7 +3,7 @@ import numpy as np
 from paddleocr import LayoutDetection
 import cv2
 
-from data import Box, Layout, KIND
+from .data import Box, Layout, KIND
 
 # There is no clear list of labels
 # https://www.paddleocr.ai/main/en/version3.x/module_usage/layout_analysis.html#2-supported-model-list
@@ -25,6 +25,7 @@ known_labels = [
     "footer_image",
     "inline_formula",
     "footnote",
+    "formula_number",
 ]
 
 new_labels = []

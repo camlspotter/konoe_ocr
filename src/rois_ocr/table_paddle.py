@@ -3,7 +3,7 @@ import numpy as np
 import cv2
 from paddleocr import TableClassification, TableStructureRecognition, TableCellsDetection
 
-from data import Cell, Table, compile_cells, bbox_intersect, bbox_area, Box
+from .data import Cell, Table, compile_cells, bbox_intersect, bbox_area, Box
 
 class TableRecognizer:
     model_table_classification : TableClassification

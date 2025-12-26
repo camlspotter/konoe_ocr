@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 import re
 
-from data import Span
+from .data import Span
 
 def create_span(block : list) -> Span:
     quad = block[0]

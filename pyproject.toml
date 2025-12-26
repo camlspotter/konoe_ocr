@@ -1,13 +1,23 @@
 [project]
-name = "ai-ocr"
+name = "rois-ocr"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
+authors = [
+    { name = "Jun Furuse", email = "jun.furuse@dailambda.jp" }
+]
 dependencies = [
     "onnxocr>=2025.5",
     "paddleocr[doc-parser,structure]>=3.3.2",
     "paddlepaddle>=3.2.2",
     "pymupdf>=1.26.6",
     "scikit-learn>=1.7.2",
-]
+]    
+
+[project.scripts]
+rois_ocr = "rois_ocr.page:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

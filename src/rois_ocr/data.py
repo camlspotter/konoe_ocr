@@ -340,6 +340,10 @@ def group_hierarchical(
     points: list[float],
     max_distance: float,
 ) -> list[list[int]]:
+    assert len(points) > 0
+    if len(points) == 1:
+        return [[0]]
+
     coords = np.array(points).reshape(-1, 1)
     labels = fclusterdata(
         coords,
