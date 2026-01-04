@@ -1,5 +1,5 @@
 [project]
-name = "rois-ocr"
+name = "konoe_ocr"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
@@ -16,7 +16,7 @@ dependencies = [
 ]    
 
 [project.scripts]
-rois_ocr = "rois_ocr.page:main"
+konoe_ocr = "konoe_ocr.page:main"
 
 [build-system]
 requires = ["hatchling"]

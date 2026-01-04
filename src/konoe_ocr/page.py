@@ -7,10 +7,10 @@ from sklearn.cluster import KMeans
 import os
 from pydantic import TypeAdapter
 
-from rois_ocr.ocr_onnxocr import OCR
-from rois_ocr.layout_paddle import LayoutDetector, show_new_labels
-from rois_ocr.table_paddle import TableRecognizer
-from rois_ocr.data import bbox_intersect, bbox_area, Box, Layout, Header, guess_kind, Figure
+from konoe_ocr.ocr_onnxocr import OCR
+from konoe_ocr.layout_paddle import LayoutDetector, show_new_labels
+from konoe_ocr.table_paddle import TableRecognizer
+from konoe_ocr.data import bbox_intersect, bbox_area, Box, Layout, Header, guess_kind, Figure
 
 def group_headers(layout : Layout):
     headers = []
